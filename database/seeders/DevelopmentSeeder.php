@@ -230,6 +230,18 @@ class DevelopmentSeeder extends Seeder
                 'form_template_id' => 18
             ],
             [
+                'project_template_step_id' => 12,
+                'form_template_id' => 14
+            ],
+            [
+                'project_template_step_id' => 13,
+                'form_template_id' => 15
+            ],
+            [
+                'project_template_step_id' => 14,
+                'form_template_id' => 17
+            ],
+            [
                 'project_template_step_id' => 16,
                 'form_template_id' => 5
             ],
