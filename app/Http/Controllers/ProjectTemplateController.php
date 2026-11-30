@@ -143,7 +143,7 @@ class ProjectTemplateController extends Controller
                 'id' => $step->id,
                 'name' => $step->name,
                 'forms_count' => $step->forms_count,
-            ])->values())
+            ])->values()->all())
             ->addColumn('forms_count', fn($row) => $row->projectTemplateSteps->sum('forms_count'))
             ->toJson();
     }

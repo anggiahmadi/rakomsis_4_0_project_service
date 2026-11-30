@@ -6,19 +6,43 @@ use App\Http\Requests\ProjectRequest;
 use App\Models\Project;
 use App\Models\ProjectTemplate;
 use App\Traits\ApiResponser;
-use Illuminate\Http\Client\Pool;
+use App\Traits\ConsumesExternalService;
+use Illuminate\Database\QueryException;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
-use RuntimeException;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\Rule;
 use Yajra\DataTables\Facades\DataTables;
 
 class ProjectController extends Controller
 {
-    use ApiResponser;
+    use ApiResponser, ConsumesExternalService;
+
+    public $baseUri, $secret, $headers;
+
+    private $table_name = 'projects';
+
+    private $prefix_name = 'PRJ';
+
+    public function __construct()
+    {
+        $this->baseUri = config('services.files.base_uri');
+
+        $this->secret = config('services.files.secret');
+
+        $this->headers = [
+            'Accept' => 'application/json',
+            'Content-Type' => 'application/json'
+        ];
+    }
     /**
      * Display a listing of the resource.
+     *
+     * @param Request $request
+     * @return \Illuminate\Http\JsonResponse
      */
     public function index(Request $request)
     {
@@ -154,343 +178,11 @@ class ProjectController extends Controller
     {
         $project = Project::with([
             'projectSteps.forms',
+            'projectSteps.projectTemplateStep.forms',
             'projectTemplate',
         ])->findOrFail($id);
 
-        $formsById = $this->loadCustomForms($project->projectSteps);
-        $allResults = $formsById
-            ->flatMap(fn($form) => $form['custom_form_results'] ?? [])
-            ->values();
-        $project->projectSteps->each(function ($step) use ($formsById, $allResults) {
-            $step->forms->each(function ($form) use ($formsById, $allResults) {
-                $customForm = $formsById->get((int) $form->custom_form_id, []);
-                unset($customForm['id']);
-                $customForm['custom_form_results'] = collect(
-                    $customForm['custom_form_results'] ?? [],
-                )->map(function ($result) use ($allResults) {
-                    $result['horizontal_items'] = collect(
-                        $allResults->where(
-                            'field_template_id',
-                            $result['horizontal_field_template_id'] ?? null,
-                        ),
-                    )->map(fn($item) => [
-                        'id' => $item['answer_no'] . '-' . $item['field_template_id'],
-                        'label' => $item['value'] ?? '',
-                    ])->filter(fn($item) => filled($item['label']))->values();
-                    $result['vertical_items'] = collect(
-                        $allResults->where(
-                            'field_template_id',
-                            $result['vertical_field_template_id'] ?? null,
-                        ),
-                    )->map(fn($item) => [
-                        'id' => $item['answer_no'] . '-' . $item['field_template_id'],
-                        'label' => $item['value'] ?? '',
-                    ])->filter(fn($item) => filled($item['label']))->values();
-
-                    return $result;
-                })->values();
-
-                $form->setRawAttributes(array_merge(
-                    $form->getAttributes(),
-                    $customForm,
-                ));
-            });
-        });
-
         return $this->successResponse($project);
-    }
-
-    public function finishStep(Request $request, string $id, string $stepId)
-    {
-        $project = Project::findOrFail($id);
-        
-        $step = $project->projectSteps()->findOrFail($stepId);
-
-        abort_if(
-            $project->projectSteps()
-                ->where('order_no', '<', $step->order_no)
-                ->whereNull('ended_at')
-                ->exists(),
-            Response::HTTP_UNPROCESSABLE_ENTITY,
-            'Selesaikan step sebelumnya terlebih dahulu.',
-        );
-
-        $step->started_at ??= now();
-        
-        $step->ended_at = now();
-        
-        $step->save();
-
-        $this->refreshProjectProgress($project);
-
-        return $this->show($project->id);
-    }
-
-    public function unlockStep(Request $request, string $id, string $stepId)
-    {
-        $request->validate(['reason' => 'required|string|max:1000']);
-
-        $project = Project::findOrFail($id);
-        
-        $step = $project->projectSteps()->findOrFail($stepId);
-        
-        abort_unless(
-            $step->ended_at,
-            Response::HTTP_UNPROCESSABLE_ENTITY,
-            'Step belum terkunci.',
-        );
-
-        $step->ended_at = null;
-        
-        $step->save();
-
-        $this->refreshProjectProgress($project);
-
-        return $this->show($project->id);
-    }
-
-    public function saveForm(Request $request, string $id, string $formId)
-    {
-        $validated = $request->validate([
-            'answers' => 'nullable|array|required_without:rows',
-            'rows' => 'nullable|array|required_without:answers',
-            'rows.*' => 'array',
-            'columns' => 'nullable|array',
-            'columns.*.key' => 'required|string',
-            'columns.*.name' => 'required|string|max:255',
-            'columns.*.type' => 'required|in:text,number,date',
-            'columns.*.required' => 'required|boolean',
-            'columns.*.options' => 'nullable|array',
-        ]);
-        $project = Project::findOrFail($id);
-        $stepIds = $project->projectSteps()->pluck('id');
-        $pivot = DB::table('form_project_step')
-            ->whereIn('project_step_id', $stepIds)
-            ->where('custom_form_id', $formId)
-            ->first();
-
-        abort_unless($pivot, Response::HTTP_NOT_FOUND, 'Form project tidak ditemukan.');
-
-        $baseUri = config('services.files.base_uri');
-        $secret = config('services.files.secret');
-        if (! $baseUri || ! $secret) {
-            throw new RuntimeException('File service URL and secret must be configured.');
-        }
-
-        $form = Http::timeout(15)
-            ->acceptJson()
-            ->withHeaders(['Authorization' => $secret])
-            ->get(rtrim($baseUri, '/') . '/api/custom_forms/' . $formId)
-            ->throw()
-            ->json('data');
-
-        if (! is_array($form)) {
-            throw new RuntimeException('File service returned an invalid custom form.');
-        }
-
-        if (! empty($form['form_template_id'])) {
-            $template = Http::timeout(15)
-                ->acceptJson()
-                ->withHeaders(['Authorization' => $secret])
-                ->get(rtrim($baseUri, '/') . '/api/form_templates/' . $form['form_template_id'])
-                ->throw()
-                ->json('data');
-
-            if (! is_array($template)) {
-                throw new RuntimeException('File service returned an invalid form template.');
-            }
-
-            $form['type'] = $template['type'] ?? $form['type'];
-            if (empty($form['custom_form_results'])) {
-                $form['custom_form_results'] = collect($template['fields'] ?? [])
-                    ->map(fn($field) => [
-                        'id' => null,
-                        'custom_form_id' => (int) $formId,
-                        'field_template_id' => $field['id'],
-                        'horizontal_field_template_id' =>
-                        data_get($field, 'pivot.horizontal_field_template_id'),
-                        'vertical_field_template_id' =>
-                        data_get($field, 'pivot.vertical_field_template_id'),
-                        'is_required' => (bool) data_get($field, 'pivot.is_required'),
-                        'is_abnormal' => false,
-                        'has_file_upload' => (bool) data_get($field, 'pivot.has_file_upload'),
-                        'has_photo_if_abnormal' => (bool) data_get($field, 'pivot.has_photo_if_abnormal'),
-                        'name' => $field['name'],
-                        'desc' => $field['desc'] ?? null,
-                        'answer_no' => 1,
-                        'order_no' => data_get($field, 'pivot.order_no', 0),
-                        'value' => null,
-                        'file_path' => null,
-                        'type' => $field['type'],
-                        'options' => $field['options'] ?? [],
-                    ])
-                    ->values()
-                    ->all();
-            } else {
-                $templateFields = collect($template['fields'] ?? [])->keyBy('id');
-                $form['custom_form_results'] = collect($form['custom_form_results'])
-                    ->map(function ($result) use ($templateFields) {
-                        $field = $templateFields->get($result['field_template_id']);
-                        if (! $field) {
-                            return $result;
-                        }
-
-                        return array_merge($result, [
-                            'horizontal_field_template_id' =>
-                            data_get($field, 'pivot.horizontal_field_template_id'),
-                            'vertical_field_template_id' =>
-                            data_get($field, 'pivot.vertical_field_template_id'),
-                            'has_file_upload' => (bool) data_get($field, 'pivot.has_file_upload'),
-                            'is_required' => (bool) data_get($field, 'pivot.is_required'),
-                            'has_photo_if_abnormal' => (bool) data_get($field, 'pivot.has_photo_if_abnormal'),
-                        ]);
-                    })->values()->all();
-            }
-        }
-
-        // Normalisasi id (baris virtual dari template tidak punya created_at) dan custom_form_id
-        $form['custom_form_results'] = collect($form['custom_form_results'] ?? [])
-            ->map(function ($result) use ($formId) {
-                if (empty($result['created_at'])) {
-                    $result['id'] = null;
-                }
-                $result['custom_form_id'] = (int) $formId;
-
-                return $result;
-            })
-            ->values()
-            ->all();
-
-        // BARU: normalisasi options (data lama bisa ter-encode ganda jadi string)
-        $form['custom_form_results'] = collect($form['custom_form_results'])
-            ->map(function ($result) {
-                $options = $result['options'] ?? null;
-
-                if (is_string($options)) {
-                    $decoded = json_decode($options, true);
-                    if (is_string($decoded)) { // encode ganda
-                        $decoded = json_decode($decoded, true);
-                    }
-                    $options = is_array($decoded) ? $decoded : [];
-                }
-
-                $result['options'] = is_array($options) ? $options : [];
-
-                return $result;
-            })
-            ->values()
-            ->all();
-
-        if (array_key_exists('rows', $validated)) {
-            $existing = collect($form['custom_form_results']);
-            $fields = $existing
-                ->unique(fn($field) =>
-                $field['field_template_id'] ?? 'runtime:' . $field['name'])
-                ->values();
-            $fields = $fields->concat(
-                collect($validated['columns'] ?? [])->map(fn($column) => [
-                    '_runtime_key' => $column['key'],
-                    'field_template_id' => null,
-                    'is_required' => $column['required'],
-                    'is_abnormal' => false,
-                    'has_file_upload' => false,
-                    'has_photo_if_abnormal' => false,
-                    'name' => $column['name'],
-                    'desc' => null,
-                    'type' => $column['type'],
-                    'options' => $column['options'] ?? [],
-                ]),
-            )->unique(
-                fn($field) =>
-                $field['field_template_id'] ?? $field['_runtime_key'] ?? 'runtime:' . $field['name']
-            )->values();
-
-            $form['custom_form_results'] = collect($validated['rows'])
-                ->flatMap(function ($values, $rowIndex) use ($fields, $existing, $formId) {
-                    return $fields->values()->map(function ($field, $fieldIndex) use (
-                        $values,
-                        $rowIndex,
-                        $existing,
-                        $formId,
-                    ) {
-                        $fieldId = (string) (
-                            $field['field_template_id'] ??
-                            $field['_runtime_key'] ??
-                            'runtime:' . $field['name']
-                        );
-                        $savedResult = $existing->first(
-                            fn($result) =>
-                            (string) (
-                                $result['field_template_id'] ??
-                                'runtime:' . $result['name']
-                            ) === $fieldId &&
-                                (int) ($result['answer_no'] ?? 1) === $rowIndex + 1,
-                        );
-                        $value = $values[$fieldId] ?? $values[(int) $fieldId] ?? null;
-                        $photo = $values['photo:' . $fieldId] ?? null;
-                        $filePath = is_array($value) && isset($value['content'])
-                            ? $value['content']
-                            : (is_array($photo) && isset($photo['content'])
-                                ? $photo['content']
-                                : ($savedResult['file_path'] ?? null));
-
-                        return array_merge($field, [
-                            'id' => $savedResult['id'] ?? null,
-                            'custom_form_id' => (int) $formId,
-                            'answer_no' => $rowIndex + 1,
-                            'order_no' => $fieldIndex,
-                            'value' => is_array($value) && isset($value['name'])
-                                ? $value['name']
-                                : $value,
-                            'file_path' => $filePath,
-                            'exising_file' => $savedResult['file_path'] ?? null,
-                        ]);
-                    });
-                })
-                ->values()
-                ->all();
-        } else {
-            $answers = collect($validated['answers'] ?? [])->mapWithKeys(
-                fn($value, $key) => [(string) $key => $value],
-            );
-            $form['custom_form_results'] = collect($form['custom_form_results'])
-                ->map(function ($result) use ($answers) {
-                    $resultId = (string) ($result['id'] ?? '');
-                    $fieldId = (string) ($result['field_template_id'] ?? $resultId);
-                    $key = $answers->has($fieldId) ? $fieldId : $resultId;
-
-                    if ($key !== '' && $answers->has($key)) {
-                        $result['value'] = $answers->get($key);
-                    }
-                    $photoKey = 'photo:' . $key;
-                    if ($answers->has($photoKey) && is_array($answers->get($photoKey))) {
-                        $existingFile = $result['file_path'] ?? null;
-                        $result['file_path'] = $answers->get($photoKey)['content'] ?? null;
-                        $result['exising_file'] = $existingFile;
-                    }
-
-                    return $result;
-                })
-                ->values()
-                ->all();
-        }
-
-        // PUT final: acceptJson agar validasi gagal jadi 422 (bukan redirect), throw agar terlihat
-        Http::timeout(15)
-            ->acceptJson()
-            ->withHeaders(['Authorization' => $secret])
-            ->put(rtrim($baseUri, '/') . '/api/custom_forms/' . $formId, $form)
-            ->throw();
-
-        return $this->show($id);
-    }
-
-    /**
-     * Update the specified resource in storage.
-     */
-    public function update(ProjectRequest $request, string $id)
-    {
-        return $this->successResponse($request->update($id), Response::HTTP_CREATED);
     }
 
     /**
@@ -534,7 +226,7 @@ class ProjectController extends Controller
         $request->validate(['tenant_id' => 'required|integer']);
 
         return $this->successResponse(
-            Controller::getMasterCode('projects', 'PRJ', $request->tenant_id, $request)
+            Controller::getMasterCode($this->table_name, $this->prefix_name, $request->tenant_id, $request)
         );
     }
 
@@ -603,149 +295,236 @@ class ProjectController extends Controller
             })
             ->with('summary', fn() => [
                 'total' => (clone $base)->count(),
-                'running' => (clone $base)->whereIn('status', ['draft', 'in progress', 'on hold'])->count(),
+                'running' => (clone $base)->whereIn('status', ['in progress', 'on hold'])->count(),
                 'done' => (clone $base)->where('status', 'completed')->count(),
             ])
             ->toJson();
     }
 
-    private function loadCustomForms($steps)
+    public function createOrUpdateForm(Request $request, string $id, string $stepId)
     {
-        $formIds = $steps
-            ->flatMap(fn($step) => $step->forms->pluck('custom_form_id'))
-            ->filter()
-            ->map(fn($id) => (int) $id)
-            ->unique()
-            ->values();
+        $project = Project::findOrFail($id);
+        $step = $project->projectSteps()->findOrFail($stepId);
 
-        if ($formIds->isEmpty()) {
-            return collect();
+        $request->validate([
+            'form_template_id' => [
+                'required',
+                'integer',
+                Rule::exists('form_project_step_template', 'form_template_id')
+                    ->where('project_template_step_id', $step->project_template_step_id),
+            ],
+        ]);
+
+        if (! $this->baseUri || ! $this->secret) {
+            Log::error('File service URL or secret is not configured.');
+
+            return $this->errorResponse('File service is not configured.', Response::HTTP_SERVICE_UNAVAILABLE);
         }
 
-        $baseUri = config('services.files.base_uri');
-        $secret = config('services.files.secret');
-        if (! $baseUri || ! $secret) {
-            throw new RuntimeException('File service URL and secret must be configured.');
-        }
+        $createdFormId = null;
 
-        $responses = Http::pool(function (Pool $pool) use ($baseUri, $secret, $formIds) {
-            foreach ($formIds as $formId) {
-                $pool->as((string) $formId)
-                    ->withHeaders(['Authorization' => $secret])
-                    ->timeout(15)
-                    ->get(rtrim($baseUri, '/') . '/api/custom_forms/' . $formId);
-            }
-        });
+        try {
+            $result = DB::transaction(function () use ($request, $project, $step, &$createdFormId) {
+                
+            $project->projectSteps()->whereKey($step->id)->lockForUpdate()->firstOrFail();
 
-        return $formIds->mapWithKeys(function ($formId) use (
-            $responses,
-            $baseUri,
-            $secret,
-        ) {
-            $response = $responses[(string) $formId];
-            $form = $response->throw()->json('data');
+                $link = DB::table('form_project_step')
+                    ->where('project_step_id', $step->id)
+                    ->where('form_template_id', $request->input('form_template_id'))
+                    ->first();
 
-            if (! is_array($form)) {
-                throw new RuntimeException("File service returned an invalid custom form {$formId}.");
-            }
+                $customFormId = $link?->custom_form_id;
+                $payload = array_merge($request->except(['form_template_id', 'custom_form_id']), [
+                    'tenant_id' => $project->tenant_id,
+                    'form_template_id' => (int) $request->input('form_template_id'),
+                    'source' => 'project_step',
+                    'source_id' => $step->id,
+                ]);
 
-            if (! empty($form['form_template_id'])) {
-                $template = Http::timeout(15)
-                    ->withHeaders(['Authorization' => $secret])
-                    ->get(
-                        rtrim($baseUri, '/') . '/api/form_templates/' . $form['form_template_id'],
-                    )
-                    ->throw()
-                    ->json('data');
+                $client = Http::acceptJson()
+                    ->withHeaders(['Authorization' => $this->secret])
+                    ->timeout(15);
 
-                if (! is_array($template)) {
-                    throw new RuntimeException(
-                        "File service returned an invalid form template {$form['form_template_id']}.",
-                    );
+                $url = rtrim($this->baseUri, '/').'/api/custom_forms';
+                
+                $response = $customFormId
+                    ? $client->put($url.'/'.$customFormId, $payload)
+                    : $client->post($url, $payload);
+
+                if (! $response->successful()) {
+                    $body = $response->json();
+
+                    if ($response->status() >= 400 && is_array($body)) {
+                        return response()->json($body, $response->status());
+                    }
+
+                    Log::warning('File service returned an invalid error response.', [
+                        'status' => $response->status(),
+                        'project_id' => $project->id,
+                        'step_id' => $step->id,
+                    ]);
+
+                    return $this->errorResponse('File service request failed.', Response::HTTP_BAD_GATEWAY);
                 }
 
-                $form['type'] = $template['type'] ?? $form['type'];
-                $form['custom_form_results'] = empty($form['custom_form_results'])
-                    ? collect($template['fields'] ?? [])
-                    ->map(fn($field) => [
-                        'id' => $field['id'],
-                        'field_template_id' => $field['id'],
-                        'horizontal_field_template_id' =>
-                        data_get($field, 'pivot.horizontal_field_template_id'),
-                        'vertical_field_template_id' =>
-                        data_get($field, 'pivot.vertical_field_template_id'),
-                        'custom_form_id' => $formId,
-                        'is_required' => (bool) data_get($field, 'pivot.is_required'),
-                        'is_abnormal' => false,
-                        'has_file_upload' => (bool) data_get(
-                            $field,
-                            'pivot.has_file_upload',
-                        ),
-                        'has_photo_if_abnormal' => (bool) data_get(
-                            $field,
-                            'pivot.has_photo_if_abnormal',
-                        ),
-                        'name' => $field['name'],
-                        'desc' => $field['desc'] ?? null,
-                        'answer_no' => 1,
-                        'order_no' => data_get($field, 'pivot.order_no', 0),
-                        'value' => null,
-                        'file_path' => null,
-                        'type' => $field['type'],
-                        'options' => $field['options'] ?? [],
-                    ])
-                    ->values()
-                    ->all()
-                    : collect($form['custom_form_results'])->map(function ($result) use (
-                        $template,
-                    ) {
-                        $field = collect($template['fields'] ?? [])
-                            ->firstWhere('id', $result['field_template_id']);
-                        if (! $field) {
-                            return $result;
-                        }
+                $returnedId = $response->json('data.id');
+                
+                if (! is_numeric($returnedId) || (int) $returnedId < 1 || ($customFormId && (int) $returnedId !== (int) $customFormId)) {
+                    Log::error('File service returned an invalid custom form ID.', [
+                        'project_id' => $project->id,
+                        'step_id' => $step->id,
+                    ]);
 
-                        return array_merge($result, [
-                            'horizontal_field_template_id' => data_get(
-                                $field,
-                                'pivot.horizontal_field_template_id',
-                            ),
-                            'vertical_field_template_id' => data_get(
-                                $field,
-                                'pivot.vertical_field_template_id',
-                            ),
-                            'has_file_upload' => (bool) data_get(
-                                $field,
-                                'pivot.has_file_upload',
-                            ),
-                            'is_required' => (bool) data_get(
-                                $field,
-                                'pivot.is_required',
-                            ),
-                            'has_photo_if_abnormal' => (bool) data_get(
-                                $field,
-                                'pivot.has_photo_if_abnormal',
-                            ),
+                    return $this->errorResponse('File service returned an invalid form response. The form may have been saved; check before retrying.', Response::HTTP_BAD_GATEWAY);
+                }
+
+                if (! $customFormId) {
+                    $createdFormId = (int) $returnedId;
+                    if ($link) {
+                        DB::table('form_project_step')
+                            ->where('project_step_id', $step->id)
+                            ->where('form_template_id', $request->input('form_template_id'))
+                            ->update(['custom_form_id' => $createdFormId]);
+                    } else {
+                        DB::table('form_project_step')->insert([
+                            'project_step_id' => $step->id,
+                            'form_template_id' => (int) $request->input('form_template_id'),
+                            'custom_form_id' => $createdFormId,
                         ]);
-                    })->values()->all();
+                    }
+                }
+
+                return true;
+            });
+        } catch (ConnectionException $exception) {
+            Log::warning('Unable to reach the file service.', ['project_id' => $project->id, 'step_id' => $step->id]);
+
+            return $this->errorResponse('Unable to reach the file service. The form may have been saved; check before retrying.', Response::HTTP_BAD_GATEWAY);
+        } catch (QueryException $exception) {
+            report($exception);
+
+            if ($createdFormId) {
+                Log::error('Created file service form could not be linked to project step.', [
+                    'project_id' => $project->id,
+                    'step_id' => $step->id,
+                    'custom_form_id' => $createdFormId,
+                ]);
+
+                return $this->errorResponse('The form was created but could not be linked. Contact an administrator before retrying.', Response::HTTP_INTERNAL_SERVER_ERROR);
             }
 
-            return [$formId => $form];
-        });
+            return $this->errorResponse('Unable to save the project form.', Response::HTTP_INTERNAL_SERVER_ERROR);
+        }
+
+        return $result === true ? $this->show($project->id) : $result;
+    }
+
+    public function finishStep(Request $request, string $id, string $stepId)
+    {
+        $project = Project::findOrFail($id);
+        
+        $step = $project->projectSteps()->findOrFail($stepId);
+
+        $totalForm = $step->forms->count();
+
+        $totalTemplateForm = $step->projectTemplateStep->forms->count();
+
+        abort_if(
+            $project->projectSteps()
+                ->where('order_no', '<', $step->order_no)
+                ->whereNull('ended_at')
+                ->exists(),
+            Response::HTTP_UNPROCESSABLE_ENTITY,
+            'Selesaikan step sebelumnya terlebih dahulu.',
+        );
+
+        abort_if(
+            $totalForm < $totalTemplateForm,
+            Response::HTTP_UNPROCESSABLE_ENTITY,
+            'Lengkapi semua form sebelum menyelesaikan step.',
+        );
+
+        $step->started_at ??= now();
+        
+        $step->ended_at = now();
+        
+        $step->save();
+
+        $this->refreshProjectProgress($project);
+
+        return $this->show($project->id);
+    }
+
+    public function reverseStep(Request $request, string $id, string $stepId)
+    {
+        $request->validate(['reversed_reason' => 'required|string|max:1000']);
+
+        $project = Project::findOrFail($id);
+        
+        $step = $project->projectSteps()->findOrFail($stepId);
+
+        abort_unless(
+            $step->ended_at,
+            Response::HTTP_UNPROCESSABLE_ENTITY,
+            'Step belum selesai.',
+        );
+
+        $step->ended_at = null;
+
+        $step->reversed_at = now();
+
+        $step->reversed_reason = $request->reversed_reason;
+
+        $step->save();
+
+        $this->refreshProjectProgress($project);
+
+        return $this->show($project->id);
+    }
+
+    public function unlockStep(Request $request, string $id, string $stepId)
+    {
+        $request->validate(['reason' => 'required|string|max:1000']);
+
+        $project = Project::findOrFail($id);
+        
+        $step = $project->projectSteps()->findOrFail($stepId);
+        
+        abort_unless(
+            $step->ended_at,
+            Response::HTTP_UNPROCESSABLE_ENTITY,
+            'Step belum terkunci.',
+        );
+
+        $step->ended_at = null;
+        
+        $step->save();
+
+        $this->refreshProjectProgress($project);
+
+        return $this->show($project->id);
     }
 
     private function refreshProjectProgress(Project $project): void
     {
         $steps = $project->projectSteps()->orderBy('order_no')->get();
+        
         $done = $steps->whereNotNull('ended_at')->count();
+        
         $total = $steps->count();
+        
         $nextStep = $steps->first(fn($step) => $step->ended_at === null);
 
         $project->progress = $total ? round($done / $total * 100) : 0;
+        
         $project->current_step = $nextStep?->name ?? 'Completed';
+        
         $project->status = $done === $total && $total > 0 ? 'completed' : 'in progress';
+        
         $project->started_at ??= $steps->whereNotNull('started_at')->min('started_at');
+        
         $project->ended_at = $project->status === 'completed' ? now() : null;
+        
         $project->save();
     }
 }

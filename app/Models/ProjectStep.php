@@ -39,4 +39,9 @@ class ProjectStep extends Model
     {
         return $this->belongsTo(Project::class);
     }
+
+    public function projectTemplateStep()
+    {
+        return $this->belongsTo(ProjectTemplateStep::class, 'project_template_step_id');
+    }
 }

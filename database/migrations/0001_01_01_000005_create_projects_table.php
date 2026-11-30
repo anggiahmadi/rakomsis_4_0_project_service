@@ -27,7 +27,7 @@ return new class extends Migration
             $table->dateTime('started_at')->nullable(); // To store the start date and time of the project
             $table->dateTime('ended_at')->nullable(); // To store the end date and time of the project
             $table->dateTime('estimation_ended_at')->nullable(); // To store the estimated end date and time of the project
-            $table->enum('status', ['draft', 'in progress', 'completed', 'on hold', 'cancelled'])->default('draft'); // To determine the status of the project,
+            $table->enum('status', ['in progress', 'completed', 'on hold', 'cancelled'])->default('draft'); // To determine the status of the project,
             $table->boolean('has_print')->default(false);
             $table->timestamps();
             $table->softDeletes();

@@ -58,6 +58,11 @@ If you discover a security vulnerability within Laravel, please send an e-mail t
 The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
 # rakomsis_4_0_project_service
 
+## DataTables
+
+The project and project-template DataTables endpoints use Yajra DataTables.
+Run `composer install` to install the required package and register its provider.
+
 ## Project estimates
 
 On project creation, step estimates are calculated sequentially in `order_no` order,
@@ -66,3 +71,13 @@ Each step's duration is added in its specified calendar unit; `no term` and miss
 durations count as zero. The project's estimate is the end of the last step. Step
 start dates do not affect this calculation, and updates do not recalculate estimates.
 Run the database migrations before using this feature.
+
+## Project step forms
+
+`POST /api/projects/{id}/steps/{stepId}/forms` creates or updates the form linked
+to the step and the submitted `form_template_id`. Other fields in the request are
+forwarded to the file service; tenant, source and form identifiers are set by the
+project service. The gateway requires project update access. File-service errors
+are returned to the caller. If a timeout or invalid response occurs, check the
+file service before retrying: the remote write may already have succeeded.
+Run the database migrations before using this endpoint.
