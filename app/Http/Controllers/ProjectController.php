@@ -168,7 +168,13 @@ class ProjectController extends Controller
      */
     public function store(ProjectRequest $request)
     {
-        return $this->successResponse($request->store(), Response::HTTP_CREATED);
+        $project = $request->store();
+
+        $this->createProjectForms($project);
+
+        $project->load('projectSteps.forms');
+
+        return $this->successResponse($project, Response::HTTP_CREATED);
     }
 
     /**
@@ -301,124 +307,6 @@ class ProjectController extends Controller
             ->toJson();
     }
 
-    public function createOrUpdateForm(Request $request, string $id, string $stepId)
-    {
-        $project = Project::findOrFail($id);
-        $step = $project->projectSteps()->findOrFail($stepId);
-
-        $request->validate([
-            'form_template_id' => [
-                'required',
-                'integer',
-                Rule::exists('form_project_step_template', 'form_template_id')
-                    ->where('project_template_step_id', $step->project_template_step_id),
-            ],
-        ]);
-
-        if (! $this->baseUri || ! $this->secret) {
-            Log::error('File service URL or secret is not configured.');
-
-            return $this->errorResponse('File service is not configured.', Response::HTTP_SERVICE_UNAVAILABLE);
-        }
-
-        $createdFormId = null;
-
-        try {
-            $result = DB::transaction(function () use ($request, $project, $step, &$createdFormId) {
-                
-            $project->projectSteps()->whereKey($step->id)->lockForUpdate()->firstOrFail();
-
-                $link = DB::table('form_project_step')
-                    ->where('project_step_id', $step->id)
-                    ->where('form_template_id', $request->input('form_template_id'))
-                    ->first();
-
-                $customFormId = $link?->custom_form_id;
-                $payload = array_merge($request->except(['form_template_id', 'custom_form_id']), [
-                    'tenant_id' => $project->tenant_id,
-                    'form_template_id' => (int) $request->input('form_template_id'),
-                    'source' => 'project_step',
-                    'source_id' => $step->id,
-                ]);
-
-                $client = Http::acceptJson()
-                    ->withHeaders(['Authorization' => $this->secret])
-                    ->timeout(15);
-
-                $url = rtrim($this->baseUri, '/').'/api/custom_forms';
-                
-                $response = $customFormId
-                    ? $client->put($url.'/'.$customFormId, $payload)
-                    : $client->post($url, $payload);
-
-                if (! $response->successful()) {
-                    $body = $response->json();
-
-                    if ($response->status() >= 400 && is_array($body)) {
-                        return response()->json($body, $response->status());
-                    }
-
-                    Log::warning('File service returned an invalid error response.', [
-                        'status' => $response->status(),
-                        'project_id' => $project->id,
-                        'step_id' => $step->id,
-                    ]);
-
-                    return $this->errorResponse('File service request failed.', Response::HTTP_BAD_GATEWAY);
-                }
-
-                $returnedId = $response->json('data.id');
-                
-                if (! is_numeric($returnedId) || (int) $returnedId < 1 || ($customFormId && (int) $returnedId !== (int) $customFormId)) {
-                    Log::error('File service returned an invalid custom form ID.', [
-                        'project_id' => $project->id,
-                        'step_id' => $step->id,
-                    ]);
-
-                    return $this->errorResponse('File service returned an invalid form response. The form may have been saved; check before retrying.', Response::HTTP_BAD_GATEWAY);
-                }
-
-                if (! $customFormId) {
-                    $createdFormId = (int) $returnedId;
-                    if ($link) {
-                        DB::table('form_project_step')
-                            ->where('project_step_id', $step->id)
-                            ->where('form_template_id', $request->input('form_template_id'))
-                            ->update(['custom_form_id' => $createdFormId]);
-                    } else {
-                        DB::table('form_project_step')->insert([
-                            'project_step_id' => $step->id,
-                            'form_template_id' => (int) $request->input('form_template_id'),
-                            'custom_form_id' => $createdFormId,
-                        ]);
-                    }
-                }
-
-                return true;
-            });
-        } catch (ConnectionException $exception) {
-            Log::warning('Unable to reach the file service.', ['project_id' => $project->id, 'step_id' => $step->id]);
-
-            return $this->errorResponse('Unable to reach the file service. The form may have been saved; check before retrying.', Response::HTTP_BAD_GATEWAY);
-        } catch (QueryException $exception) {
-            report($exception);
-
-            if ($createdFormId) {
-                Log::error('Created file service form could not be linked to project step.', [
-                    'project_id' => $project->id,
-                    'step_id' => $step->id,
-                    'custom_form_id' => $createdFormId,
-                ]);
-
-                return $this->errorResponse('The form was created but could not be linked. Contact an administrator before retrying.', Response::HTTP_INTERNAL_SERVER_ERROR);
-            }
-
-            return $this->errorResponse('Unable to save the project form.', Response::HTTP_INTERNAL_SERVER_ERROR);
-        }
-
-        return $result === true ? $this->show($project->id) : $result;
-    }
-
     public function finishStep(Request $request, string $id, string $stepId)
     {
         $project = Project::findOrFail($id);
@@ -482,6 +370,37 @@ class ProjectController extends Controller
         return $this->show($project->id);
     }
 
+    public function createForm(Request $request, string $id)
+    {
+        $project = Project::findOrFail($id);
+
+        $this->createProjectForms($project, $request->step_id ?? null);
+
+        return $this->show($project->id);
+    }
+
+    public function updateForm(Request $request, string $id, string $formId)
+    {
+        $project = Project::findOrFail($id);
+
+        $returnRequest = (object) $this->performRequest('PUT', '/api/custom_forms/' . $formId, $request);
+
+        if ($returnRequest->status() !== 200) {
+            abort(
+                Response::HTTP_UNPROCESSABLE_ENTITY,
+                'Failed to update form.'
+            );
+        } else {
+            $returnData = $returnRequest->data;
+
+            DB::table('form_project_step')
+                ->where('custom_form_id', $formId)
+                ->update(['status' => $returnData->status]);
+        }
+
+        return $this->show($project->id);
+    }
+
     public function unlockStep(Request $request, string $id, string $stepId)
     {
         $request->validate(['reason' => 'required|string|max:1000']);
@@ -526,5 +445,48 @@ class ProjectController extends Controller
         $project->ended_at = $project->status === 'completed' ? now() : null;
         
         $project->save();
+    }
+
+    private function createProjectForms(Project $project, $stepId = null): void
+    {
+        $this->baseUri = config('services.files.base_uri');
+
+        $this->secret = config('services.files.secret');
+
+        DB::beginTransaction();
+
+        $projectSteps = $stepId ? $project->projectSteps()->where('id', $stepId)->get() : $project->projectSteps;
+
+        foreach ($projectSteps as $step) {
+            $projectTemplateStep = $step->projectTemplateStep;
+
+            $formTemplates = $projectTemplateStep->forms;
+
+            if ($step->forms->count() == 0) {
+                foreach ($formTemplates as $formTemplate) {
+                    $generateFormRequest = [
+                        'tenant_id' => $project->tenant_id,
+                        'form_template_id' => $formTemplate->form_template_id,
+                        'source' => 'project_steps',
+                        'source_id' => $step->id,
+                    ];
+
+                    $returnRequest = (object) $this->performRequest('POST', '/api/generate/form_templates', $generateFormRequest);
+                    
+                    if ($returnRequest->data->data && $returnRequest->status_code === 201) {
+                        $step->forms()->create([
+                            'form_template_id' => $formTemplate->form_template_id,
+                            'custom_form_id' => $returnRequest->data->data->id
+                        ]);
+                    } else {
+                        DB::rollBack();
+                        Log::error('Failed to generate form for project step: ' . $step->id . ' with error: ' . json_encode($returnRequest));
+                        throw new \Exception('Failed to generate form for project step: ' . $step->id);
+                    }
+                }
+            }
+        }
+
+        DB::commit();
     }
 }

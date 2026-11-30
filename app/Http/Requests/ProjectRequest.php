@@ -5,19 +5,22 @@ namespace App\Http\Requests;
 use App\Models\Project;
 use App\Models\ProjectStep;
 use App\Models\ProjectTemplateStep;
+use App\Traits\ConsumesExternalService;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
-use RuntimeException;
 use Throwable;
 
 class ProjectRequest extends FormRequest
 {
+    use ConsumesExternalService;
+
+    public string $baseUri, $secret;
+    
     /**
      * Determine if the user is authorized to make this request.
      */
@@ -161,8 +164,11 @@ class ProjectRequest extends FormRequest
             'started_at' => data_get($stepData, 'started_at'),
             'ended_at' => data_get($stepData, 'ended_at'),
         ]);
+
         $step->save();
 
         return $step;
     }
+
+    
 }

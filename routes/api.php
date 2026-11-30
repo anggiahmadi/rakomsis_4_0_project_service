@@ -17,8 +17,8 @@ Route::controller(ProjectController::class)->group(function () {
     Route::post('projects/{id}/steps/{stepId}/finish', 'finishStep')->middleware('auth.access');
     Route::post('projects/{id}/steps/{stepId}/unlock', 'unlockStep')->middleware('auth.access');
     Route::post('projects/{id}/steps/{stepId}/reverse', 'reverseStep')->middleware('auth.access');
-    Route::post('projects/{id}/steps/{stepId}/forms', 'createOrUpdateForm')->middleware('auth.access');
-    Route::put('projects/{id}/forms/{formId}', 'saveForm')->middleware('auth.access');
+    Route::post('projects/{id}/steps/{stepId}/forms', 'createForm')->middleware('auth.access');
+    Route::put('projects/{id}/forms/{formId}', 'updateForm')->middleware('auth.access');
     Route::put('projects/{id}/restore', 'restore')->middleware('auth.access');
     Route::delete('projects/{id}', 'destroy')->middleware('auth.access');
 });
