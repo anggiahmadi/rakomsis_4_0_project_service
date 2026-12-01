@@ -48,13 +48,11 @@ class CustomFormStatusUpdater
         }
 
         $data = $validator->validated();
-        
         $form = $data['data'];
 
         $query = DB::table('form_project_step')
             ->where('custom_form_id', $data['custom_form_id'])
             ->where('project_step_id', $form['source_id'])
-            ->where('form_template_id', $form['form_template_id'])
             ->whereExists(function ($query) use ($form) {
                 $query->selectRaw('1')
                     ->from('project_steps')
@@ -64,12 +62,22 @@ class CustomFormStatusUpdater
                     ->where('projects.tenant_id', $form['tenant_id']);
             });
 
-        if ($query->update(['status' => $form['status']]) === 0 && ! $query->exists()) {
+        $updated = $query->update(['status' => $form['status']]);
+        if ($updated === 0 && ! $query->exists()) {
             Log::warning('Custom form update did not match a project step form.', [
                 'custom_form_id' => $data['custom_form_id'],
                 'project_step_id' => $form['source_id'],
+                'form_template_id' => $form['form_template_id'],
                 'tenant_id' => $form['tenant_id'],
             ]);
+
+            return;
         }
+
+        Log::info('Custom form update processed.', [
+            'custom_form_id' => $data['custom_form_id'],
+            'status' => $form['status'],
+            'changed' => $updated,
+        ]);
     }
 }
