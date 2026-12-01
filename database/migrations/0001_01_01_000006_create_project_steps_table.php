@@ -38,6 +38,7 @@ return new class extends Migration
             $table->bigInteger('project_step_id')->unsigned()->index();
             $table->bigInteger('form_template_id')->unsigned()->index();
             $table->bigInteger('custom_form_id')->unsigned()->index()->nullable();
+            $table->string('name'); // To store the name of the form in the project step
             $table->enum('status', ['draft', 'posted'])->default('draft'); // To indicate the status of the form in the project step
             $table->unique(['project_step_id', 'form_template_id'], 'fps_step_form_unique');
             $table->foreign('project_step_id')->references('id')->on('project_steps');

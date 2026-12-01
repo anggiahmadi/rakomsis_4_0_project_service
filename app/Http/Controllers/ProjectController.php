@@ -476,7 +476,8 @@ class ProjectController extends Controller
                     if ($returnRequest->data->data && $returnRequest->status_code === 201) {
                         $step->forms()->create([
                             'form_template_id' => $formTemplate->form_template_id,
-                            'custom_form_id' => $returnRequest->data->data->id
+                            'custom_form_id' => $returnRequest->data->data->id,
+                            'name' => $returnRequest->data->data->name,
                         ]);
                     } else {
                         DB::rollBack();
