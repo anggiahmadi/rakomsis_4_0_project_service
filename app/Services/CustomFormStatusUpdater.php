@@ -51,27 +51,25 @@ class CustomFormStatusUpdater
         
         $form = $data['data'];
 
-        if ($form['source'] === 'project_steps') {
-            $query = DB::table('form_project_step')
-                ->where('custom_form_id', $data['custom_form_id'])
-                ->where('project_step_id', $form['source_id'])
-                ->where('form_template_id', $form['form_template_id'])
-                ->whereExists(function ($query) use ($form) {
-                    $query->selectRaw('1')
-                        ->from('project_steps')
-                        ->join('projects', 'projects.id', '=', 'project_steps.project_id')
-                        ->whereColumn('project_steps.id', 'form_project_step.project_step_id')
-                        ->where('project_steps.tenant_id', $form['tenant_id'])
-                        ->where('projects.tenant_id', $form['tenant_id']);
-                });
+        $query = DB::table('form_project_step')
+            ->where('custom_form_id', $data['custom_form_id'])
+            ->where('project_step_id', $form['source_id'])
+            ->where('form_template_id', $form['form_template_id'])
+            ->whereExists(function ($query) use ($form) {
+                $query->selectRaw('1')
+                    ->from('project_steps')
+                    ->join('projects', 'projects.id', '=', 'project_steps.project_id')
+                    ->whereColumn('project_steps.id', 'form_project_step.project_step_id')
+                    ->where('project_steps.tenant_id', $form['tenant_id'])
+                    ->where('projects.tenant_id', $form['tenant_id']);
+            });
 
-            if ($query->update(['status' => $form['status']]) === 0 && ! $query->exists()) {
-                Log::warning('Custom form update did not match a project step form.', [
-                    'custom_form_id' => $data['custom_form_id'],
-                    'project_step_id' => $form['source_id'],
-                    'tenant_id' => $form['tenant_id'],
-                ]);
-            }
+        if ($query->update(['status' => $form['status']]) === 0 && ! $query->exists()) {
+            Log::warning('Custom form update did not match a project step form.', [
+                'custom_form_id' => $data['custom_form_id'],
+                'project_step_id' => $form['source_id'],
+                'tenant_id' => $form['tenant_id'],
+            ]);
         }
     }
 }
