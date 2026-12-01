@@ -81,3 +81,14 @@ project service. The gateway requires project update access. File-service errors
 are returned to the caller. If a timeout or invalid response occurs, check the
 file service before retrying: the remote write may already have succeeded.
 Run the database migrations before using this endpoint.
+
+## Custom form status subscriber
+
+Run the database migrations, configure Redis to use the file service's Redis
+server, and run `php artisan custom-forms:subscribe` as a supervised long-running
+process. Refresh the configuration cache if one is in use. The subscriber listens
+on `custom form update` and synchronizes the matching project step form's status.
+Legacy form links without a status start as `draft` until an update is received.
+
+Redis pub/sub does not retain messages while the subscriber is offline; missed
+updates require reconciliation with the file service.
