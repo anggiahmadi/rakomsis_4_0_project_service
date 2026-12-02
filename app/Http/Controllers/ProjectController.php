@@ -7,15 +7,10 @@ use App\Models\Project;
 use App\Models\ProjectTemplate;
 use App\Traits\ApiResponser;
 use App\Traits\ConsumesExternalService;
-use Illuminate\Database\QueryException;
-use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Validation\Rule;
-use Yajra\DataTables\Facades\DataTables;
 
 class ProjectController extends Controller
 {
