@@ -20,7 +20,7 @@ class ProjectRequest extends FormRequest
     use ConsumesExternalService;
 
     public string $baseUri, $secret;
-    
+
     /**
      * Determine if the user is authorized to make this request.
      */
@@ -126,7 +126,7 @@ class ProjectRequest extends FormRequest
         }
 
         $project->estimation_ended_at = $estimatedEnd->toDateTimeString();
-        
+
         $project->save();
     }
 
@@ -161,7 +161,7 @@ class ProjectRequest extends FormRequest
             'has_print' => data_get($stepData, 'has_print'),
             'term' => data_get($stepData, 'term'),
             'estimation_time_in_term' => data_get($stepData, 'estimation_time_in_term') ?? 0,
-            'started_at' => data_get($stepData, 'started_at'),
+            'started_at' => (data_get($stepData, 'order_no') == 1) ? now() : null,
             'ended_at' => data_get($stepData, 'ended_at'),
         ]);
 
@@ -170,5 +170,5 @@ class ProjectRequest extends FormRequest
         return $step;
     }
 
-    
+
 }

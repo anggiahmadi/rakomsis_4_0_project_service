@@ -305,12 +305,12 @@ class ProjectController extends Controller
     public function finishStep(Request $request, string $id, string $stepId)
     {
         $project = Project::findOrFail($id);
-        
+
         $step = $project->projectSteps()->findOrFail($stepId);
 
         $totalForm = $step->forms->count();
 
-        $totalTemplateForm = $step->projectTemplateStep->forms->count();
+        $totalPostedForm = $step->forms->where('status', 'posted')->count();
 
         abort_if(
             $project->projectSteps()
@@ -322,15 +322,15 @@ class ProjectController extends Controller
         );
 
         abort_if(
-            $totalForm < $totalTemplateForm,
+            $totalForm < $totalPostedForm,
             Response::HTTP_UNPROCESSABLE_ENTITY,
             'Lengkapi semua form sebelum menyelesaikan step.',
         );
 
         $step->started_at ??= now();
-        
+
         $step->ended_at = now();
-        
+
         $step->save();
 
         $this->refreshProjectProgress($project);
@@ -343,7 +343,7 @@ class ProjectController extends Controller
         $request->validate(['reversed_reason' => 'required|string|max:1000']);
 
         $project = Project::findOrFail($id);
-        
+
         $step = $project->projectSteps()->findOrFail($stepId);
 
         abort_unless(
@@ -401,9 +401,9 @@ class ProjectController extends Controller
         $request->validate(['reason' => 'required|string|max:1000']);
 
         $project = Project::findOrFail($id);
-        
+
         $step = $project->projectSteps()->findOrFail($stepId);
-        
+
         abort_unless(
             $step->ended_at,
             Response::HTTP_UNPROCESSABLE_ENTITY,
@@ -411,7 +411,7 @@ class ProjectController extends Controller
         );
 
         $step->ended_at = null;
-        
+
         $step->save();
 
         $this->refreshProjectProgress($project);
@@ -422,23 +422,23 @@ class ProjectController extends Controller
     private function refreshProjectProgress(Project $project): void
     {
         $steps = $project->projectSteps()->orderBy('order_no')->get();
-        
+
         $done = $steps->whereNotNull('ended_at')->count();
-        
+
         $total = $steps->count();
-        
+
         $nextStep = $steps->first(fn($step) => $step->ended_at === null);
 
         $project->progress = $total ? round($done / $total * 100) : 0;
-        
+
         $project->current_step = $nextStep?->name ?? 'Completed';
-        
+
         $project->status = $done === $total && $total > 0 ? 'completed' : 'in progress';
-        
+
         $project->started_at ??= $steps->whereNotNull('started_at')->min('started_at');
-        
+
         $project->ended_at = $project->status === 'completed' ? now() : null;
-        
+
         $project->save();
     }
 
@@ -467,7 +467,7 @@ class ProjectController extends Controller
                     ];
 
                     $returnRequest = (object) $this->performRequest('POST', '/api/generate/form_templates', $generateFormRequest);
-                    
+
                     if ($returnRequest->data->data && $returnRequest->status_code === 201) {
                         $step->forms()->create([
                             'form_template_id' => $formTemplate->form_template_id,
