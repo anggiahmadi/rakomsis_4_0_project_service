@@ -101,6 +101,18 @@ class DevelopmentSeeder extends Seeder
             ],
             [
                 'project_template_step_id' => 1,
+                'form_template_id' => 4
+            ],
+            [
+                'project_template_step_id' => 1,
+                'form_template_id' => 5
+            ],
+            [
+                'project_template_step_id' => 1,
+                'form_template_id' => 6
+            ],
+            [
+                'project_template_step_id' => 1,
                 'form_template_id' => 7
             ],
             [
@@ -129,18 +141,6 @@ class DevelopmentSeeder extends Seeder
             ],
             [
                 'project_template_step_id' => 1,
-                'form_template_id' => 16
-            ],
-            [
-                'project_template_step_id' => 1,
-                'form_template_id' => 19
-            ],
-            [
-                'project_template_step_id' => 1,
-                'form_template_id' => 18
-            ],
-            [
-                'project_template_step_id' => 1,
                 'form_template_id' => 14
             ],
             [
@@ -149,19 +149,51 @@ class DevelopmentSeeder extends Seeder
             ],
             [
                 'project_template_step_id' => 1,
+                'form_template_id' => 16
+            ],
+            [
+                'project_template_step_id' => 1,
                 'form_template_id' => 17
             ],
             [
                 'project_template_step_id' => 1,
-                'form_template_id' => 5
+                'form_template_id' => 18
             ],
             [
                 'project_template_step_id' => 1,
-                'form_template_id' => 6
+                'form_template_id' => 19
             ],
             [
                 'project_template_step_id' => 1,
-                'form_template_id' => 4
+                'form_template_id' => 20
+            ],
+            [
+                'project_template_step_id' => 1,
+                'form_template_id' => 21
+            ],
+            [
+                'project_template_step_id' => 2,
+                'form_template_id' => 22
+            ],
+            [
+                'project_template_step_id' => 3,
+                'form_template_id' => 23
+            ],
+            [
+                'project_template_step_id' => 4,
+                'form_template_id' => 24
+            ],
+            [
+                'project_template_step_id' => 5,
+                'form_template_id' => 25
+            ],
+            [
+                'project_template_step_id' => 6,
+                'form_template_id' => 26
+            ],
+            [
+                'project_template_step_id' => 7,
+                'form_template_id' => 27
             ]
         ]);
     }
